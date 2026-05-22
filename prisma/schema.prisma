@@ -1,0 +1,266 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SELLER
+  DEPO_OWNER
+  ADMIN
+}
+
+enum ShipmentStatus {
+  DRAFT
+  PENDING_PAYMENT
+  PAID
+  LABEL_CREATED
+  FAILED
+  CANCELLED
+  COMPLETED
+}
+
+enum LedgerType {
+  TOPUP
+  LABEL_PURCHASE
+  LABEL_REFUND
+  UNUSED_LABEL_REFUND
+  ADJUSTMENT
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  role      Role
+  stripeCustomerId String?
+  createdAt DateTime @default(now())
+
+  sellerProfile SellerProfile?
+  ownedDepo     Depo?
+}
+
+model SellerProfile {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  products      Product[]
+  agreements    DepoSellerAgreement[]
+  shipments     Shipment[]
+  stores        Store[]
+  markupRules   PlatformMarkupRule[]
+}
+
+model Depo {
+  id     String @id @default(cuid())
+  name   String
+  ownerId String @unique
+  owner  User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  currency String @default("usd")
+
+  /// Stripe Connect Express account id (acct_...)
+  stripeAccountId String?
+
+  /// Default fee profile (amounts in minor units, e.g. cents)
+  baseCarrierMinor       Int @default(500)
+  platformMarkupMinor    Int @default(100)
+  feePerUnitMinor        Int @default(25)
+  feePrepPerProductMinor Int @default(50)
+  feeBoxMinor            Int @default(75)
+  feePalletMinor         Int @default(200)
+
+  agreements  DepoSellerAgreement[]
+  shipments   Shipment[]
+  payouts     PayoutBatch[]
+  markupRules PlatformMarkupRule[]
+}
+
+model DepoSellerAgreement {
+  id                String @id @default(cuid())
+  depoId            String
+  sellerProfileId   String
+  depo              Depo           @relation(fields: [depoId], references: [id], onDelete: Cascade)
+  sellerProfile     SellerProfile  @relation(fields: [sellerProfileId], references: [id], onDelete: Cascade)
+
+  feePerUnitMinor        Int?
+  feePrepPerProductMinor Int?
+  feeBoxMinor            Int?
+  feePalletMinor         Int?
+
+  @@unique([depoId, sellerProfileId])
+}
+
+model Product {
+  id                String @id @default(cuid())
+  sellerProfileId   String
+  name              String
+  sku               String?
+  sellerProfile     SellerProfile @relation(fields: [sellerProfileId], references: [id], onDelete: Cascade)
+
+  override ProductFeeOverride?
+  lines    ShipmentLine[]
+}
+
+model ProductFeeOverride {
+  id        String  @id @default(cuid())
+  productId String  @unique
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  feePerUnitMinor        Int?
+  feePrepPerProductMinor Int?
+  feeBoxMinor            Int?
+  feePalletMinor         Int?
+}
+
+model Shipment {
+  id                String          @id @default(cuid())
+  depoId            String
+  sellerProfileId   String
+  depo              Depo            @relation(fields: [depoId], references: [id], onDelete: Cascade)
+  sellerProfile     SellerProfile   @relation(fields: [sellerProfileId], references: [id], onDelete: Cascade)
+
+  status ShipmentStatus @default(DRAFT)
+
+  isPallet       Boolean @default(false)
+  manualFeeMinor Int     @default(0)
+
+  /// Full quote + audit (sources per component)
+  pricingSnapshot Json?
+
+  usedAt           DateTime?
+  labelCreatedAt   DateTime?
+  completedAt      DateTime?
+
+  stripePaymentIntentId String?
+  stripeClientSecret    String?
+
+  /// Wallet portion applied toward this label (remainder charged on card)
+  walletAppliedMinor Int @default(0)
+
+  /// Demo: when true, stub label creation fails after payment
+  forceFailLabel Boolean @default(false)
+
+  lines ShipmentLine[]
+  label Label?
+
+  payoutLines PayoutLine[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ShipmentLine {
+  id          String   @id @default(cuid())
+  shipmentId  String
+  productId   String
+  quantity    Int
+  shipment    Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+}
+
+model Label {
+  id           String   @id @default(cuid())
+  shipmentId   String   @unique
+  shipment     Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  trackingCode String?
+  createdAt    DateTime @default(now())
+}
+
+model WalletLedgerEntry {
+  id        String     @id @default(cuid())
+  userId    String
+  type      LedgerType
+  /// Positive adds to wallet; negative subtracts
+  deltaMinor Int
+  currency   String    @default("usd")
+
+  shipmentId            String?
+  stripePaymentIntentId String?
+  note                  String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([stripePaymentIntentId])
+}
+
+model InvoiceStatement {
+  id          String   @id @default(cuid())
+  periodStart DateTime
+  periodEnd   DateTime
+
+  sellerProfileId String?
+  depoOwnerUserId String?
+
+  lineItems Json
+  createdAt DateTime @default(now())
+
+  @@index([sellerProfileId])
+  @@index([depoOwnerUserId])
+}
+
+model PayoutBatch {
+  id     String @id @default(cuid())
+  depoId String
+  depo   Depo   @relation(fields: [depoId], references: [id], onDelete: Cascade)
+
+  weekStart DateTime
+  weekEnd   DateTime
+
+  amountMinor        Int
+  stripeTransferId   String?
+  status             String @default("COMPLETED")
+
+  lines PayoutLine[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([depoId, weekStart])
+}
+
+model PayoutLine {
+  id            String      @id @default(cuid())
+  payoutBatchId String
+  shipmentId    String
+  amountMinor   Int
+  payoutBatch   PayoutBatch @relation(fields: [payoutBatchId], references: [id], onDelete: Cascade)
+  shipment      Shipment    @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+}
+
+model Store {
+  id              String        @id @default(cuid())
+  name            String
+  sellerProfileId String
+  sellerProfile   SellerProfile @relation(fields: [sellerProfileId], references: [id], onDelete: Cascade)
+  markupRules     PlatformMarkupRule[]
+  createdAt       DateTime      @default(now())
+}
+
+model PlatformMarkupRule {
+  id              String         @id @default(cuid())
+  depoId          String?
+  sellerProfileId String?
+  storeId         String?
+  markupPct       Float          @default(0)
+
+  depo          Depo?          @relation(fields: [depoId], references: [id], onDelete: Cascade)
+  sellerProfile SellerProfile? @relation(fields: [sellerProfileId], references: [id], onDelete: Cascade)
+  store         Store?         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+}
+
+/// Singleton row id=1 for prototype settings
+model SystemSettings {
+  id Int @id @default(1)
+
+  unusedLabelDays Int @default(14)
+
+  /// JSON map: fee key -> depoPct (0-100). Platform gets remainder.
+  handlingDepoPctByFeeKey Json?
+}
